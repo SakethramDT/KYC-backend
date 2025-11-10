@@ -318,7 +318,7 @@ const transporter = nodemailer.createTransport({
   }
 
   const mailOptions = {
-    from: '"Digital Trust Technologies" <yourgmail@gmail.com>',
+    from: '"DigitalTrust Technologies" <yourgmail@gmail.com>',
     to,
     subject,
     text,
@@ -397,7 +397,7 @@ async function sendKYCEmail(to, status, userId, details = {}) {
   }
 
   const mailOptions = {
-    from: '"Digital Trust Technologies" <no-reply@digitaltrust.com>',
+    from: '"DigitalTrust Technologies" <no-reply@digitaltrust.com>',
     to,
     subject,
     text,
@@ -2651,31 +2651,64 @@ app.get('/api/officer/dashboard', async (req, res) => {
     /* ---------------------------
        4) Stats (single query) - pending subquery filters by assigned_to when agent provided
        --------------------------- */
-    const pendingSubquery = agentIdNumeric != null
-      ? `(
-          SELECT COUNT(*) FROM user_data ud
-          WHERE lower(ud.status) IN ('pending','pending_review','needs_review')
-            AND ud.assigned_to = $2
-        )`
-      : `(
-          SELECT COUNT(*) FROM user_data ud
-          WHERE lower(ud.status) IN ('pending','pending_review','needs_review')
-        )`;
+   // pendingSubquery (unchanged)
+   // ---------------------------
+// pendingSubquery
+// When agent provided we filter pending by assigned_to = $1 (string)
+// When agent not provided we don't filter.
+// ---------------------------
+const pendingSubquery = agentIdNumeric != null
+  ? `(
+      SELECT COUNT(*) FROM user_data ud
+      WHERE lower(ud.status) IN ('pending','pending_review','needs_review')
+        AND ud.assigned_to = $1
+    )`
+  : `(
+      SELECT COUNT(*) FROM user_data ud
+      WHERE lower(ud.status) IN ('pending','pending_review','needs_review')
+    )`;
 
-    const statsSql = `
-      WITH today AS (
-        SELECT date_trunc('day', now()) AS start_day, date_trunc('day', now()) + interval '1 day' AS end_day
-      )
-      SELECT
-        COUNT(*) FILTER (WHERE a.start_time >= t.start_day AND a.start_time < t.end_day ${agentIdNumeric != null ? ' AND a.agent_id = $1' : ''}) AS todays_sessions,
-        COUNT(*) FILTER (WHERE now() >= a.start_time AND now() <= a.end_time ${agentIdNumeric != null ? ' AND a.agent_id = $1' : ''}) AS active_now,
-        COUNT(*) FILTER (WHERE lower(a.status) = 'completed' AND a.end_time >= t.start_day AND a.end_time < t.end_day ${agentIdNumeric != null ? ' AND a.agent_id = $1' : ''}) AS completed_today,
-        ${pendingSubquery} AS pending_review
-      FROM appointments a
-      CROSS JOIN today t
-      ${agentIdNumeric != null ? ' WHERE a.agent_id = $1' : ''};
-    `;
-    const statsParams = agentIdNumeric != null ? [agentIdNumeric, agentAsText] : [];
+// ---------------------------
+// statsSql
+// todays_sessions counts rows whose start_time::date = current_date (ignores agent/status)
+// total_registered_today counts appointments created today (created_at::date = current_date)
+// active_now and completed_today are provided as before (active_now uses timestamps)
+// ---------------------------
+const statsSql = `
+  SELECT
+    -- total appointments CREATED today (registered today), irrespective of agent/status
+    COUNT(*) FILTER (
+      WHERE a.created_at::date = current_date
+    ) AS total_registered_today,
+
+    -- NEW: total sessions whose start_time date == today (ignores agent/status)
+    COUNT(*) FILTER (
+      WHERE a.start_time::date = current_date
+    ) AS todays_sessions,
+
+    -- sessions currently active (now between start_time and end_time)
+    COUNT(*) FILTER (
+      WHERE now() >= a.start_time
+        AND now() <= a.end_time
+    ) AS active_now,
+
+    -- sessions completed today (end_time's date == today)
+    COUNT(*) FILTER (
+      WHERE lower(a.status) = 'completed'
+        AND a.end_time::date = current_date
+    ) AS completed_today,
+
+    ${pendingSubquery} AS pending_review
+  FROM appointments a;
+`;
+
+// ---------------------------
+// statsParams
+// If agent provided, pass assigned_to value (as text) for pendingSubquery ($1)
+// otherwise no params.
+// ---------------------------
+const statsParams = agentIdNumeric != null ? [agentAsText] : [];
+
     const statsResult = await client.query(statsSql, statsParams);
     const s = statsResult.rows[0] || {};
     const statsOut = {
